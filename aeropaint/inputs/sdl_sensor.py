@@ -4,14 +4,12 @@ pygame эти функции не оборачивает, поэтому они 
 из той же библиотеки SDL2, которую уже загрузил pygame.
 """
 
-from __future__ import annotations
-
 import ctypes
 import glob
 import os
 import sys
 
-from .base import InputBackend, RateMeter, SprayState
+from .base import RateMeter, SprayState
 
 SENSOR_ACCEL, SENSOR_GYRO = 1, 2
 TRIGGER_AXIS = 5  # правый курок
@@ -26,17 +24,22 @@ POWER = {"empty": "разряжен", "low": "низкий", "medium": "сред
 _c_void, _c_int, _c_float = ctypes.c_void_p, ctypes.c_int, ctypes.c_float
 
 
-def find_sdl2() -> ctypes.CDLL | None:
+def find_sdl2():
     """Найти SDL2, которую использует pygame (или системную)."""
     import pygame
     from ctypes.util import find_library
 
     base = os.path.dirname(os.path.abspath(pygame.__file__))
-    patterns = {"win": "SDL2*.dll", "darwin": ".dylibs/libSDL2*.dylib"}
-    pattern = next((p for k, p in patterns.items() if sys.platform.startswith(k)),
-                   ".libs/libSDL2*.so*")
-    candidates = glob.glob(os.path.join(base, pattern)) + [find_library("SDL2")]
-    for path in filter(None, candidates):
+    pattern = ".libs/libSDL2*.so*"
+    if sys.platform.startswith("win"):
+        pattern = "SDL2*.dll"
+    elif sys.platform == "darwin":
+        pattern = ".dylibs/libSDL2*.dylib"
+    candidates = glob.glob(os.path.join(base, pattern))
+    candidates.append(find_library("SDL2"))
+    for path in candidates:
+        if not path:
+            continue
         try:
             return ctypes.CDLL(path)
         except OSError:
@@ -44,11 +47,12 @@ def find_sdl2() -> ctypes.CDLL | None:
     return None
 
 
-class SdlSensorBackend(InputBackend):
+class SdlSensorBackend:
+    applies_grip = True
     name = "SDL Sensor"
     description = "гироскоп и акселерометр через SDL GameController"
 
-    def __init__(self, index: int = 0) -> None:
+    def __init__(self, index=0):
         self.index = index
         self.sdl = None
         self.controller = None
@@ -58,7 +62,7 @@ class SdlSensorBackend(InputBackend):
         self._rate = RateMeter()
         self.note = ""
 
-    def _bind(self, sdl) -> None:
+    def _bind(self, sdl):
         """Объяснить ctypes, какие типы принимают и возвращают функции SDL."""
         sigs = {
             "SDL_GameControllerOpen": ([_c_int], _c_void),
@@ -72,7 +76,7 @@ class SdlSensorBackend(InputBackend):
             fn = getattr(sdl, name)  # AttributeError, если SDL старее 2.0.14
             fn.argtypes, fn.restype = args, res
 
-    def start(self) -> bool:
+    def start(self):
         import pygame
 
         if not pygame.get_init():
@@ -104,17 +108,19 @@ class SdlSensorBackend(InputBackend):
             return False
         self.controller = _c_void(ctrl)
 
-        if not all(sdl.SDL_GameControllerHasSensor(self.controller, s)
-                   for s in (SENSOR_GYRO, SENSOR_ACCEL)):
-            self.note = "контроллер не публикует датчики движения"
-            self.close()
-            return False
-        for s in (SENSOR_GYRO, SENSOR_ACCEL):
-            sdl.SDL_GameControllerSetSensorEnabled(self.controller, s, 1)
+        for sensor in (SENSOR_GYRO, SENSOR_ACCEL):
+            if not sdl.SDL_GameControllerHasSensor(self.controller, sensor):
+                self.note = "контроллер не публикует датчики движения"
+                self.close()
+                return False
+            if sdl.SDL_GameControllerSetSensorEnabled(self.controller, sensor, 1) != 0:
+                self.note = "не удалось включить датчик"
+                self.close()
+                return False
         self.note = "датчики включены"
         return True
 
-    def poll(self, dt: float) -> SprayState:
+    def poll(self, dt):
         state = SprayState(connected=True, note=self.note)
         get = self.sdl.SDL_GameControllerGetSensorData
         get(self.controller, SENSOR_GYRO, self._gyro, 3)
@@ -127,7 +133,8 @@ class SdlSensorBackend(InputBackend):
         except Exception:
             pass
         count = js.get_numbuttons()
-        state.buttons = {a: 0 <= i < count and bool(js.get_button(i)) for a, i in BUTTON_MAP.items()}
+        for action, index in BUTTON_MAP.items():
+            state.buttons[action] = index < count and bool(js.get_button(index))
         state.buttons["spray"] = state.trigger > 0.06
         try:
             state.battery = POWER.get(js.get_power_level(), "неизвестно")
@@ -136,13 +143,13 @@ class SdlSensorBackend(InputBackend):
         state.rate_hz = self._rate.tick()
         return state
 
-    def rumble(self, strength: float, ms: int) -> None:
+    def rumble(self, strength, ms):
         try:
             self.joystick.rumble(strength, strength, ms)
         except Exception:
             pass
 
-    def close(self) -> None:
+    def close(self):
         if self.sdl and self.controller:
             try:
                 self.sdl.SDL_GameControllerClose(self.controller)

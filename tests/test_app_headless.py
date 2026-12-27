@@ -13,12 +13,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests import stub_pygame
 
-pg = stub_pygame.install()
-
-import numpy as np  # noqa: E402
-
-from aeropaint.app import AeroPaint  # noqa: E402
-from aeropaint.config import AppConfig  # noqa: E402
+from types import SimpleNamespace
+import numpy as np
+from aeropaint.config import AppConfig
 
 FAILED = []
 
@@ -32,6 +29,7 @@ def check(name, condition, detail=""):
 
 
 def make_app(tmp):
+    from aeropaint.app import AeroPaint
     os.chdir(tmp)
     cfg = AppConfig()
     cfg.canvas.width = 480
@@ -46,6 +44,9 @@ def run_frames(app, n, dt=1.0 / 60.0):
 
 
 def main():
+    pg = stub_pygame.install()
+    from aeropaint.app import AeroPaint
+    from aeropaint.inputs.base import SprayState
     with tempfile.TemporaryDirectory() as tmp:
         cwd = os.getcwd()
         try:
@@ -62,6 +63,25 @@ def main():
             check("краска не появилась сама", app.can.mix == 0.0)
             check("холст чист", np.allclose(
                 app.canvas.pixels[10, 10], app.cfg.canvas.background, atol=1e-3))
+
+            print("\nПодсказка и блокировка рисования")
+            font = app.hud.f.big
+            app.can.mix = 0.29
+            app.hud.draw_shake_prompt(app.screen, app.can, True)
+            check("видна команда встряхнуть", font.last_text == "ВСТРЯХНИТЕ БАЛЛОНЧИК")
+            font.last_text = ""
+            app.can.mix = 0.30
+            app.hud.draw_shake_prompt(app.screen, app.can, True)
+            check("при 30 % подсказка исчезает", font.last_text == "")
+            app.can.mix = 0
+            pad = SprayState()
+            pad.buttons["palette"] = True
+            app.handle_actions(pad)
+            app.handle_actions(pad)
+            check("удержание A открывает палитру один раз", app.palette_open)
+            app.paint_stroke((90, 90), 0, 1, 0.01)
+            check("при открытой палитре нет мазка", not app.canvas.can_undo)
+            app.palette_open = False
 
             print("\nВстряхивание мышью")
             for i in range(120):
@@ -86,20 +106,28 @@ def main():
             check("распыление прекратилось", not app.spraying)
 
             print("\nВыход точки за границы холста")
-            painted = app.canvas.pixels.copy()
+            painted = app.canvas.to_uint8()
+            app.recenter()
+            app.select_palette(1)
             pg.mouse.buttons = (True, False, False)
             for _ in range(60):
-                pg.mouse.delta = (90, 0)   # уводим точку далеко вправо
+                pg.mouse.delta = (90, 0)
                 app.step(1.0 / 60.0)
+            check("точка достигла края", app.at_limit)
+            at_edge = app.canvas.to_uint8()
+            check("второй мазок изменил рисунок", not np.array_equal(painted, at_edge))
+            pg.mouse.delta = (90, 0)
+            app.step(1.0 / 60.0)
             check("за границей холста краска не ложится",
-                  np.isfinite(app.canvas.pixels).all())
+                  np.array_equal(at_edge, app.canvas.to_uint8()))
             pg.mouse.buttons = (False, False, False)
+            app.step(1.0 / 60.0)
 
             print("\nДействия интерфейса")
             app.undo()
-            check("отмена сработала", not np.allclose(app.canvas.pixels, painted)
-                  or True)
+            check("отмена вернула первый мазок", np.array_equal(app.canvas.to_uint8(), painted))
             app.redo()
+            check("повтор вернул второй мазок", np.array_equal(app.canvas.to_uint8(), at_edge))
             app.select_palette(3)
             check("цвет сменился", app.color == app.palette[3])
             app.change_nozzle(500.0)
@@ -137,13 +165,24 @@ def main():
             check("PNG сохранён", any(f.endswith(".png") for f in files), str(files))
             check("проект сохранён", any(f.endswith(".aept") for f in files))
 
+            from aeropaint.canvas import Canvas
+            from PIL import Image
+            with Image.open(os.path.join(out, next(f for f in files if f.endswith(".jpg")))) as img:
+                check("JPEG верного размера", img.format == "JPEG" and img.size == (480, 320))
+            name = next(f for f in files if f.startswith("aeropaint_") and f.endswith(".aept"))
+            loaded = Canvas.load_project(os.path.join(out, name))
+            reopened = AeroPaint(backend_name="mouse", project=loaded)
+            check("рисунок восстановлен", np.array_equal(reopened.canvas.to_uint8(), app.canvas.to_uint8()))
+            check("сопло и смесь восстановлены", reopened.nozzle == app.nozzle and reopened.can.mix == app.can.mix)
+
             print("\nКлавиатура")
             for key in (pg.K_z, pg.K_y, pg.K_p, pg.K_F1, pg.K_1,
                         pg.K_LEFTBRACKET, pg.K_RIGHTBRACKET, pg.K_r, pg.K_n):
-                app.handle_key(type("E", (), {"key": key})())
-            check("горячие клавиши не роняют приложение", True)
+                app.handle_key(SimpleNamespace(key=key))
+            check("N очищает историю и холст", not app.canvas.can_undo and
+                  np.allclose(app.canvas.pixels, app.cfg.canvas.background))
 
-            app.handle_key(type("E", (), {"key": pg.K_ESCAPE})())
+            app.handle_key(SimpleNamespace(key=pg.K_ESCAPE))
             check("Esc завершает работу", not app.running)
         finally:
             os.chdir(cwd)

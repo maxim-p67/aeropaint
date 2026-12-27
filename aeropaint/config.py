@@ -1,70 +1,68 @@
 """Все настраиваемые числа программы. Единицы: м/с², рад/с, радианы, секунды."""
 
-from dataclasses import dataclass, field
 
-
-@dataclass
 class OrientationConfig:
-    accel_tau: float = 1.0           # за сколько секунд наклон подтягивается по силе тяжести
-    accel_still_rate: float = 0.12   # ниже этой угловой скорости геймпад считается неподвижным
-    gyro_deadzone: float = 0.010     # шум гироскопа ниже этого значения отбрасывается
-    px_per_rad: float = 700.0        # пикселей холста на один радиан поворота
-    grip_rotation: float = 90.0      # поворот хвата: 0, 90, 180, 270 (клавиша G)
+    accel_tau = 1.0           # за сколько секунд наклон подтягивается по силе тяжести
+    accel_still_rate = 0.12   # ниже этой угловой скорости геймпад считается неподвижным
+    gyro_deadzone = 0.010     # шум гироскопа ниже этого значения отбрасывается
+    px_per_rad = 700.0        # пикселей холста на один радиан поворота
+    grip_rotation = 90.0      # поворот хвата: 0, 90, 180, 270 (клавиша G)
 
     # Плавный возврат точки к центру после бездействия.
-    auto_center_delay: float = 3.0            # через сколько секунд начать
-    auto_center_delay_offscreen: float = 10.0  # то же, если точка упёрлась в край
-    auto_center_ramp: float = 1.0             # за сколько секунд возврат набирает силу
-    auto_center_tau: float = 0.5              # скорость сближения (меньше - быстрее), 0 = выкл
-    auto_center_min_rate: float = 0.05        # минимальная скорость, чтобы дойти до центра
+    auto_center_delay = 3.0            # через сколько секунд начать
+    auto_center_delay_offscreen = 10.0  # то же, если точка упёрлась в край
+    auto_center_ramp = 1.0             # за сколько секунд возврат набирает силу
+    auto_center_tau = 0.5              # скорость сближения (меньше - быстрее), 0 = выкл
+    auto_center_min_rate = 0.05        # минимальная скорость, чтобы дойти до центра
 
-    calibration_samples: int = 180      # сколько замеров усредняется при калибровке
-    calibration_tolerance: float = 0.35  # допустимый разброс замеров
+    calibration_samples = 180      # сколько замеров усредняется при калибровке
+    calibration_tolerance = 0.35  # допустимый разброс замеров
 
 
-@dataclass
 class ShakeConfig:
-    accel_threshold: float = 6.0      # ускорение, с которого движение считается взмахом
-    min_stroke_interval: float = 0.07  # быстрее - дребезг
-    max_stroke_interval: float = 0.80  # медленнее - уже не встряхивание
-    mix_per_stroke: float = 0.085     # прирост перемешивания за взмах (~12 взмахов до полного)
-    idle_decay: float = 1.0 / 240.0   # краска расслаивается сама
-    spray_decay: float = 0.018        # и расходуется при распылении
-    good_mix: float = 0.75            # выше - краска ложится ровно
-    warn_mix: float = 0.30            # ниже - предупреждение
-    clog_mix: float = 0.12            # ниже - баллончик плюётся
-    rumble_ms: int = 55               # длительность вибрации на взмах
+    accel_threshold = 6.0      # ускорение, с которого движение считается взмахом
+    min_stroke_interval = 0.07  # быстрее - дребезг
+    max_stroke_interval = 0.80  # медленнее - уже не встряхивание
+    mix_per_stroke = 0.085     # прирост перемешивания за взмах (~12 взмахов до полного)
+    idle_decay = 1.0 / 240.0   # краска расслаивается сама
+    spray_decay = 0.018        # и расходуется при распылении
+    good_mix = 0.75            # выше - краска ложится ровно
+    warn_mix = 0.30            # ниже - предупреждение
+    clog_mix = 0.12            # ниже - сильно снижается плотность
+    rumble_ms = 55               # длительность вибрации на взмах
 
 
-@dataclass
 class SprayConfig:
-    base_radius: float = 38.0
-    min_radius: float = 6.0
-    max_radius: float = 170.0
-    hardness: float = 0.45        # 0 - размытое облако, 1 - резкий край
-    flow: float = 1.0
-    spacing_ratio: float = 0.12   # шаг между отпечатками в долях радиуса
-    distance_gain: float = 0.9    # как сильно удаление увеличивает пятно
-    alpha_per_stamp: float = 0.055  # прозрачность одного отпечатка
+    base_radius = 38.0
+    min_radius = 6.0
+    max_radius = 170.0
+    hardness = 0.45        # 0 - размытое облако, 1 - резкий край
+    flow = 1.0
+    spacing_ratio = 0.12   # шаг между отпечатками в долях радиуса
+    distance_gain = 0.9    # как сильно удаление увеличивает пятно
+    alpha_per_stamp = 0.055  # прозрачность одного отпечатка
 
 
-@dataclass
 class CanvasConfig:
-    width: int = 1600
-    height: int = 900
-    background: tuple = (0.96, 0.95, 0.92)
-    undo_depth: int = 24
-    autosave_interval: float = 120.0
+    def __init__(self, width=1600, height=900):
+        self.width = width
+        self.height = height
+
+    background = (0.96, 0.95, 0.92)
+    undo_depth = 24
+    autosave_interval = 120.0
 
 
-@dataclass
 class AppConfig:
-    orientation: OrientationConfig = field(default_factory=OrientationConfig)
-    shake: ShakeConfig = field(default_factory=ShakeConfig)
-    spray: SprayConfig = field(default_factory=SprayConfig)
-    canvas: CanvasConfig = field(default_factory=CanvasConfig)
-    target_fps: int = 120
-    debug_overlay: bool = False
+    def __init__(self):
+        # У каждого запуска свои настройки.
+        self.orientation = OrientationConfig()
+        self.shake = ShakeConfig()
+        self.spray = SprayConfig()
+        self.canvas = CanvasConfig()
+
+    target_fps = 120
+    debug_overlay = False
 
 
 # Восемь ячеек быстрой палитры (цифры 1-8).

@@ -1,7 +1,5 @@
 """Главный цикл AeroPaint: опрос геймпада -> расчёт точки -> рисование -> экран."""
 
-from __future__ import annotations
-
 import colorsys
 import os
 import time
@@ -25,12 +23,14 @@ GRIP_NAMES = {0: "обычный", 90: "как баллончик", 180: "пер
 
 
 class AeroPaint:
-    def __init__(self, cfg: AppConfig | None = None, backend_name: str | None = None) -> None:
+    def __init__(self, cfg=None, backend_name=None,
+                 project=None):
         self.cfg = cfg or AppConfig()
         pygame.init()
         pygame.display.set_caption("AeroPaint - рисование баллончиком")
 
-        self.canvas = Canvas(self.cfg.canvas)
+        self.canvas = project or Canvas(self.cfg.canvas)
+        self.cfg.canvas = self.canvas.cfg
         w, h = self.canvas.width, self.canvas.height
         self.screen = pygame.display.set_mode((w, h))
         self.canvas_surface = pygame.Surface((w, h))  # копия холста в формате pygame
@@ -43,14 +43,16 @@ class AeroPaint:
         self.gravity = GravityEstimator()
         self.distance = DistanceEstimator()
         self.edges = EdgeTracker()
-        self.backend, _ = create_backend(backend_name, self.cfg.orientation.px_per_rad)
+        self.backend = create_backend(backend_name, self.cfg.orientation.px_per_rad)
         self.audio = CanAudio()
         self.audio.start()
 
         self.palette = list(DEFAULT_PALETTE)
         self.color_index = 0
         self.set_color(self.palette[0])
-        self.nozzle = self.cfg.spray.base_radius
+        self.nozzle = self.canvas.meta.get("nozzle", self.cfg.spray.base_radius)
+        self.change_nozzle(0)
+        self.can.mix = max(0, min(1, self.canvas.meta.get("mix", self.can.mix)))
 
         self.palette_open = False
         self.debug = self.cfg.debug_overlay
@@ -64,23 +66,27 @@ class AeroPaint:
         self._key_activity = False
         self._sticks_active = False
         # Прыжок точки больше половины диагонали - не движение кисти, а разрыв.
-        self._max_jump_sq = ((w * w + h * h) ** 0.5 * 0.5) ** 2
+        self._max_jump_sq = (w * w + h * h) / 4
 
         if self.backend.name == "мышь":
             pygame.mouse.set_visible(False)
             pygame.event.set_grab(True)
             pygame.mouse.get_rel()
-        self.notify("G - хват, C - калибровка, курок - краска. Сначала встряхните баллончик")
+            self.notify("Двигайте мышью влево и вправо. Для рисования зажмите левую кнопку")
+        else:
+            self.notify("G - хват, C - калибровка, курок - краска. Сначала встряхните баллончик")
 
     # -- служебное ------------------------------------------------------------
 
-    def notify(self, text: str, seconds: float = 3.5) -> None:
+    def notify(self, text, seconds=3.5):
         self.message, self.message_until = text, time.time() + seconds
 
-    def _blit_region(self, x0: int, y0: int, x1: int, y1: int) -> None:
+    def _blit_region(self, x0, y0, x1, y1):
         """Перенести кусок холста из numpy в поверхность pygame."""
-        x0, x1 = (max(0, min(self.canvas.width, v)) for v in (x0, x1))
-        y0, y1 = (max(0, min(self.canvas.height, v)) for v in (y0, y1))
+        x0 = max(0, x0)
+        y0 = max(0, y0)
+        x1 = min(self.canvas.width, x1)
+        y1 = min(self.canvas.height, y1)
         if x1 <= x0 or y1 <= y0:
             return
         block = self.canvas.pixels[y0:y1, x0:x1]
@@ -89,62 +95,62 @@ class AeroPaint:
         view[x0:x1, y0:y1] = np.transpose(rgb, (1, 0, 2))
         del view
 
-    def refresh_canvas(self) -> None:
+    def refresh_canvas(self):
         self._blit_region(0, 0, self.canvas.width, self.canvas.height)
 
     # -- инструмент -----------------------------------------------------------
 
-    def set_color(self, rgb) -> None:
+    def set_color(self, rgb):
         self.color = tuple(float(c) for c in rgb)
         self.hsv = list(colorsys.rgb_to_hsv(*self.color))
 
-    def select_palette(self, index: int) -> None:
+    def select_palette(self, index):
         self.color_index = index % len(self.palette)
         self.set_color(self.palette[self.color_index])
 
-    def apply_hsv(self) -> None:
+    def apply_hsv(self):
         self.color = colorsys.hsv_to_rgb(*self.hsv)
         self.palette[self.color_index] = self.color
 
-    def change_nozzle(self, delta: float) -> None:
+    def change_nozzle(self, delta):
         c = self.cfg.spray
         self.nozzle = max(c.min_radius, min(c.max_radius, self.nozzle + delta))
 
     # -- действия -------------------------------------------------------------
 
-    def calibrate(self) -> None:
+    def calibrate(self):
         self.filter.begin_calibration()
         self.notify("Калибровка: положите баллончик и не трогайте его", 2.5)
 
-    def save_png(self) -> None:
+    def save_png(self):
         os.makedirs(OUTPUT_DIR, exist_ok=True)
-        base = os.path.join(OUTPUT_DIR, f"aeropaint_{datetime.now():%Y%m%d_%H%M%S}")
+        base = os.path.join(OUTPUT_DIR, f"aeropaint_{datetime.now():%Y%m%d_%H%M%S_%f}")
         self.canvas.export_image(base + ".png")
         self.canvas.save_project(base + ".aept", {"nozzle": self.nozzle, "mix": self.can.mix})
-        self.notify(f"Сохранено: {base}.png")
+        self.canvas.export_image(base + ".jpg")
+        self.notify("Сохранено в output (PNG, JPEG, AEPT)")
 
-    def _history(self, step, text: str) -> None:
-        if step():
+    def undo(self):
+        if self.canvas.undo():
             self.refresh_canvas()
-            self.notify(text)
+            self.notify("Отменено")
 
-    def undo(self) -> None:
-        self._history(self.canvas.undo, "Отменено")
+    def redo(self):
+        if self.canvas.redo():
+            self.refresh_canvas()
+            self.notify("Возвращено")
 
-    def redo(self) -> None:
-        self._history(self.canvas.redo, "Возвращено")
-
-    def new_canvas(self) -> None:
+    def new_canvas(self):
         self.canvas.clear()
         self.refresh_canvas()
         self.notify("Новый холст")
 
-    def recenter(self) -> None:
+    def recenter(self):
         self.filter.recenter()
         self.distance.reset()
         self.notify("Центр холста переустановлен")
 
-    def cycle_grip(self) -> None:
+    def cycle_grip(self):
         """Хват: 0 -> 90 -> 180 -> 270 градусов."""
         cfg = self.cfg.orientation
         cfg.grip_rotation = (cfg.grip_rotation + 90.0) % 360.0
@@ -157,48 +163,62 @@ class AeroPaint:
 
     # -- ввод -----------------------------------------------------------------
 
-    def handle_events(self) -> None:
+    def handle_events(self):
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.running = False
             elif event.type == pygame.KEYDOWN:
                 self.handle_key(event)
 
-    def handle_key(self, event) -> None:
+    def handle_key(self, event):
         key = event.key
         self._key_activity = True
-        actions = {
-            pygame.K_c: self.calibrate, pygame.K_r: self.recenter,
-            pygame.K_z: self.undo, pygame.K_y: self.redo,
-            pygame.K_s: self.save_png, pygame.K_g: self.cycle_grip,
-            pygame.K_n: self.new_canvas,
-            pygame.K_p: lambda: setattr(self, "palette_open", not self.palette_open),
-            pygame.K_F1: lambda: setattr(self, "debug", not self.debug),
-            pygame.K_LEFTBRACKET: lambda: self.change_nozzle(-4.0),
-            pygame.K_RIGHTBRACKET: lambda: self.change_nozzle(4.0),
-            pygame.K_ESCAPE: lambda: setattr(self, "running", False),
-        }
-        if key in actions:
-            actions[key]()
+        if key == pygame.K_c:
+            self.calibrate()
+        elif key == pygame.K_r:
+            self.recenter()
+        elif key == pygame.K_z:
+            self.undo()
+        elif key == pygame.K_y:
+            self.redo()
+        elif key == pygame.K_s:
+            self.save_png()
+        elif key == pygame.K_g:
+            self.cycle_grip()
+        elif key == pygame.K_n:
+            self.new_canvas()
+        elif key == pygame.K_p:
+            self.palette_open = not self.palette_open
+        elif key == pygame.K_F1:
+            self.debug = not self.debug
+        elif key == pygame.K_LEFTBRACKET:
+            self.change_nozzle(-4)
+        elif key == pygame.K_RIGHTBRACKET:
+            self.change_nozzle(4)
+        elif key == pygame.K_ESCAPE:
+            self.running = False
         elif pygame.K_1 <= key <= pygame.K_8:
             self.select_palette(key - pygame.K_1)
 
-    def handle_actions(self, state) -> None:
+    def handle_actions(self, state):
         """Кнопки геймпада (срабатывают один раз в момент нажатия)."""
-        just = lambda name: self.edges.just_pressed(state, name)  # noqa: E731
-        for name, action in (("calibrate", self.calibrate), ("undo", self.undo),
-                             ("redo", self.redo), ("save", self.save_png)):
-            if just(name):
-                action()
-        if just("debug"):
+        if self.edges.just_pressed(state, "calibrate"):
+            self.calibrate()
+        if self.edges.just_pressed(state, "undo"):
+            self.undo()
+        if self.edges.just_pressed(state, "redo"):
+            self.redo()
+        if self.edges.just_pressed(state, "save"):
+            self.save_png()
+        if self.edges.just_pressed(state, "debug"):
             self.debug = not self.debug
-        if just("palette"):
+        if self.edges.just_pressed(state, "palette"):
             self.palette_open = not self.palette_open
 
         if self.palette_open:  # в палитре LB/RB листают ячейки
-            if just("size_up"):
+            if self.edges.just_pressed(state, "size_up"):
                 self.select_palette(self.color_index + 1)
-            if just("size_down"):
+            if self.edges.just_pressed(state, "size_down"):
                 self.select_palette(self.color_index - 1)
         else:                  # иначе меняют размер сопла, пока зажаты
             if state.pressed("size_up"):
@@ -206,7 +226,7 @@ class AeroPaint:
             if state.pressed("size_down"):
                 self.change_nozzle(-1.5)
 
-    def handle_palette_sticks(self) -> None:
+    def handle_palette_sticks(self):
         """Правка цвета левым мини-джойстиком при открытой палитре."""
         self._sticks_active = False
         if not self.palette_open or pygame.joystick.get_count() == 0:
@@ -225,29 +245,20 @@ class AeroPaint:
             self._sticks_active = True
             self.hsv[0] = (self.hsv[0] + dh * 0.012) % 1.0
             self.hsv[1] = max(0.0, min(1.0, self.hsv[1] - ds * 0.012))
-            self.hsv[2] = max(0.05, min(1.0, self.hsv[2] - dv * 0.012)) if dv else self.hsv[2]
+            if dv:
+                self.hsv[2] = max(0.05, min(1.0, self.hsv[2] - dv * 0.012))
             self.apply_hsv()
 
     # -- один кадр ------------------------------------------------------------
 
-    def step(self, dt: float) -> None:
+    def step(self, dt):
         state = self.backend.poll(dt)
         self.handle_actions(state)
         self.handle_palette_sticks()
 
         gyro, accel = self.apply_grip(state)
 
-        # Взмахи: из ускорения вычитаем силу тяжести и ищем смены направления.
-        axis_accel = gravity_free_axis_accel(accel, self.gravity.update(accel))
-        mix_before = self.can.mix
-        if self.can.update_motion(axis_accel, dt):
-            self.hud.notify_shake()
-            self.audio.rattle()
-            self.backend.rumble(0.55, self.cfg.shake.rumble_ms)
-            good = self.cfg.shake.good_mix
-            if mix_before < good <= self.can.mix:
-                self.notify("Краска перемешана, можно рисовать")
-
+        axis_accel = self.update_mix(accel, dt)
         # Ориентация -> точка на холсте.
         try:
             self.filter.update(gyro, accel, dt)
@@ -257,24 +268,7 @@ class AeroPaint:
         distance = self.distance.update(axis_accel, dt)
         point = self.filter.canvas_point(self.canvas.width, self.canvas.height)
 
-        # Рисование.
-        trigger = 0.0 if (self.palette_open or self.filter.calibrating) else state.trigger
-        self.audio.spray(trigger)
-        was_spraying, self.spraying = self.spraying, trigger > 0.06
-        if self.spraying and not was_spraying:
-            self.canvas.begin_stroke()
-            self.prev_point = point
-        if not self.spraying:
-            self.prev_point = None
-
-        start = self.prev_point or point
-        if (point[0] - start[0]) ** 2 + (point[1] - start[1]) ** 2 > self._max_jump_sq:
-            start = point  # резкий взмах: след не соединяем
-        if self.spraying and not self.at_limit:  # у края краска не идёт
-            self.gun.paint(self.canvas.pixels, start, point, self.nozzle, distance,
-                           self.color, trigger, self.can.quality(), dt)
-            self.prev_point = point
-
+        self.paint_stroke(point, distance, state.trigger, dt)
         self.update_auto_center(state, dt)
         self.can.update_settling(dt, spraying=self.spraying)
 
@@ -285,7 +279,43 @@ class AeroPaint:
             self.notify("Автосохранение выполнено", 2.0)
         self.draw(state, point, distance, gyro, accel)
 
-    def update_auto_center(self, state, dt: float) -> None:
+    def update_mix(self, accel, dt):
+        # Взмахи: из ускорения вычитаем силу тяжести и ищем смены направления.
+        axis_accel = gravity_free_axis_accel(accel, self.gravity.update(accel))
+        mix_before = self.can.mix
+        if self.can.update_motion(axis_accel, dt):
+            self.hud.notify_shake()
+            self.audio.rattle()
+            self.backend.rumble(0.55, self.cfg.shake.rumble_ms)
+            good = self.cfg.shake.good_mix
+            if mix_before < good <= self.can.mix:
+                self.notify("Краска перемешана, можно рисовать")
+        return axis_accel
+
+    def paint_stroke(self, point, distance, trigger, dt):
+        # Рисование.
+        if self.palette_open or self.filter.calibrating:
+            trigger = 0.0
+        self.audio.spray(trigger)
+        was_spraying = self.spraying
+        self.spraying = trigger > 0.06
+        if self.spraying and not was_spraying:
+            self.canvas.begin_stroke()
+            self.prev_point = point
+        if not self.spraying:
+            self.prev_point = None
+
+        start = self.prev_point or point
+        dx = point[0] - start[0]
+        dy = point[1] - start[1]
+        if dx * dx + dy * dy > self._max_jump_sq:
+            start = point  # резкий взмах: след не соединяем
+        if self.spraying and not self.at_limit:  # у края краска не идёт
+            self.gun.paint(self.canvas.pixels, start, point, self.nozzle, distance,
+                           self.color, trigger, self.can.quality(), dt)
+            self.prev_point = point
+
+    def update_auto_center(self, state, dt):
         """Плавный возврат к центру после бездействия (3 с, у края - 10 с).
 
         Бездействие - это и неподвижный геймпад: стоит им повести, возврат
@@ -313,14 +343,14 @@ class AeroPaint:
 
     # -- отрисовка ------------------------------------------------------------
 
-    def draw(self, state, point, distance, gyro=None, accel=None) -> None:
+    def draw(self, state, point, distance, gyro=None, accel=None):
         screen = self.screen
         screen.blit(self.canvas_surface, (0, 0))
         if not self.palette_open:
             self.hud.draw_crosshair(screen, point, self.gun.radius_for(self.nozzle, distance),
                                     self.color, self.spraying, self.at_limit)
         self.hud.draw_can(screen, 24, 120, self.can, self.color)
-        self.hud.draw_shake_prompt(screen, self.can)
+        self.hud.draw_shake_prompt(screen, self.can, self.backend.name == "мышь")
 
         if self.filter.calibrating:
             img = self.hud.f.big.render(
@@ -352,7 +382,7 @@ class AeroPaint:
         a = accel if accel is not None else state.accel
         pose = self.filter.pose
         return [
-            ("частота отчётов", f"{state.rate_hz:.0f} Гц"),
+            ("опрос ввода", f"{state.rate_hz:.0f} Гц"),
             ("хват", f"{int(self.cfg.orientation.grip_rotation)} градусов"),
             ("кадров в секунду", f"{self.fps:.0f}"),
             ("гироскоп x", f"{g[0]:+.3f} рад/с"),
@@ -370,7 +400,7 @@ class AeroPaint:
 
     # -- главный цикл ---------------------------------------------------------
 
-    def run(self) -> None:
+    def run(self):
         clock = pygame.time.Clock()
         while self.running:
             dt = min(clock.tick(self.cfg.target_fps) / 1000.0, 0.05)

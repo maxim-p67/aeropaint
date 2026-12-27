@@ -1,33 +1,31 @@
 """Запасной ввод мышью: движение мыши имитирует гироскоп и акселерометр."""
 
-from __future__ import annotations
-
 import math
 
-from .base import InputBackend, RateMeter, SprayState
+from .base import RateMeter, SprayState
 
 G = 9.80665
 ACCEL_SCALE = 1.4e-4  # перевод изменения скорости курсора в ускорение "баллончика"
 
 
-class MouseBackend(InputBackend):
+class MouseBackend:
     name = "мышь"
     description = "движение мыши вместо датчиков баллончика"
     applies_grip = False  # мышь и так движется в координатах экрана
 
-    def __init__(self, px_per_rad: float = 900.0) -> None:
+    def __init__(self, px_per_rad=900.0):
         self.px_per_rad = float(px_per_rad)
         self._prev_speed = 0.0
         self._rate = RateMeter()
 
-    def start(self) -> bool:
+    def start(self):
         import pygame
 
         if not pygame.get_init():
             pygame.init()
         return True
 
-    def poll(self, dt: float) -> SprayState:
+    def poll(self, dt):
         import pygame
 
         dt = max(1e-4, dt)
@@ -50,3 +48,11 @@ class MouseBackend(InputBackend):
         state.battery = "не применимо"
         state.rate_hz = self._rate.tick()
         return state
+
+
+    def rumble(self, strength, ms):
+        # У мыши нет вибромотора.
+        pass
+
+    def close(self):
+        pass

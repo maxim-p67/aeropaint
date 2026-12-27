@@ -77,8 +77,10 @@ class _Draw:
 class _Font:
     def __init__(self, path, size):
         self.size = size
+        self.last_text = ""
 
     def render(self, text, antialias, colour):
+        self.last_text = text
         # Ширина прикидывается, чтобы центрирование в интерфейсе считалось.
         return Surface((max(1, len(str(text)) * self.size // 2), self.size))
 

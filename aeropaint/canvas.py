@@ -1,7 +1,5 @@
 """Холст: изображение в памяти, отмена/повтор, сохранение, автосохранение."""
 
-from __future__ import annotations
-
 import json
 import os
 import time
@@ -14,53 +12,55 @@ from .config import CanvasConfig
 
 
 class Canvas:
-    def __init__(self, cfg: CanvasConfig | None = None) -> None:
+    def __init__(self, cfg=None):
         self.cfg = cfg or CanvasConfig()
         self.width, self.height = self.cfg.width, self.cfg.height
         self.pixels = np.zeros((self.height, self.width, 3), dtype=np.float32)  # RGB 0..1
-        self._undo: list = []
-        self._redo: list = []
+        self.meta = {}
+        self._undo = []
+        self._redo = []
         self._last_autosave = time.time()
         self.clear()
 
-    def clear(self) -> None:
+    def clear(self):
         self.pixels[:] = np.asarray(self.cfg.background, dtype=np.float32)
         self._undo.clear()
         self._redo.clear()
 
-    def to_uint8(self) -> np.ndarray:
+    def to_uint8(self):
         return (np.clip(self.pixels, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
 
     # -- отмена и повтор: снимки хранятся сжатыми -----------------------------
 
-    def _snapshot(self) -> bytes:
+    def _snapshot(self):
         return zlib.compress(self.to_uint8().tobytes(), 1)
 
-    def _restore(self, blob: bytes) -> None:
+    def _restore(self, blob):
         raw = np.frombuffer(zlib.decompress(blob), dtype=np.uint8)
         self.pixels[:] = raw.reshape(self.height, self.width, 3).astype(np.float32) / 255.0
 
-    def begin_stroke(self) -> None:
+    def begin_stroke(self):
         """Запомнить состояние перед новым мазком - один шаг отмены."""
         self._undo.append(self._snapshot())
-        del self._undo[:-self.cfg.undo_depth]
+        if len(self._undo) > self.cfg.undo_depth:
+            self._undo.pop(0)
         self._redo.clear()
 
     @property
-    def can_undo(self) -> bool:
+    def can_undo(self):
         return bool(self._undo)
 
     @property
-    def can_redo(self) -> bool:
+    def can_redo(self):
         return bool(self._redo)
 
-    def undo(self) -> bool:
+    def undo(self):
         return self._step(self._undo, self._redo)
 
-    def redo(self) -> bool:
+    def redo(self):
         return self._step(self._redo, self._undo)
 
-    def _step(self, source: list, target: list) -> bool:
+    def _step(self, source, target):
         if not source:
             return False
         target.append(self._snapshot())
@@ -69,7 +69,7 @@ class Canvas:
 
     # -- файлы ----------------------------------------------------------------
 
-    def export_image(self, path: str, quality: int = 92) -> str:
+    def export_image(self, path, quality=92):
         from PIL import Image
 
         img = Image.fromarray(self.to_uint8(), mode="RGB")
@@ -79,7 +79,7 @@ class Canvas:
             img.save(path)
         return path
 
-    def save_project(self, path: str, meta: dict | None = None) -> str:
+    def save_project(self, path, meta=None):
         """Файл проекта: 'AEPT', длина заголовка, заголовок JSON, сжатый растр."""
         header = {"format": "aeropaint-project", "version": 1,
                   "width": self.width, "height": self.height,
@@ -92,19 +92,38 @@ class Canvas:
         return path
 
     @classmethod
-    def load_project(cls, path: str) -> "Canvas":
+    def load_project(cls, path) -> "Canvas":
         with open(path, "rb") as fh:
             if fh.read(4) != b"AEPT":
                 raise ValueError("файл не является проектом AeroPaint")
             head_len = int.from_bytes(fh.read(4), "little")
+            if not 0 < head_len <= 65536:
+                raise ValueError("Неверная длина заголовка")
             header = json.loads(fh.read(head_len).decode("utf-8"))
-            raw = np.frombuffer(zlib.decompress(fh.read()), dtype=np.uint8)
+            if not isinstance(header, dict) or header.get("format") != "aeropaint-project" or header.get("version") != 1:
+                raise ValueError("Неизвестный формат")
+            w, h = header["width"], header["height"]
+            for dimension in (w, h):
+                if type(dimension) is not int or not 1 <= dimension <= 4096:
+                    raise ValueError("Неверный размер холста")
+            size = w * h * 3
+            decoder = zlib.decompressobj()
+            raw = decoder.decompress(fh.read(size + 65536), size + 1)
+            if not decoder.eof or len(raw) != size:
+                raise ValueError("Повреждён растр")
+            raw = np.frombuffer(raw, dtype=np.uint8)
         cfg = CanvasConfig(width=header["width"], height=header["height"])
         canvas = cls(cfg)
+        meta = header.get("meta", {})
+        if not isinstance(meta, dict):
+            raise ValueError("Неверные параметры проекта")
+        for key in ("nozzle", "mix"):
+            if key in meta and type(meta[key]) in (int, float):
+                canvas.meta[key] = meta[key]
         canvas.pixels[:] = raw.reshape(cfg.height, cfg.width, 3).astype(np.float32) / 255.0
         return canvas
 
-    def maybe_autosave(self, directory: str) -> str | None:
+    def maybe_autosave(self, directory):
         """Раз в autosave_interval секунд пишет output/autosave.aept."""
         now = time.time()
         if now - self._last_autosave < self.cfg.autosave_interval:

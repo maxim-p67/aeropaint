@@ -7,13 +7,16 @@
 """
 
 import argparse
+import math
 import sys
 
 
-def main() -> int:
+def main():
     parser = argparse.ArgumentParser(description="AeroPaint")
     parser.add_argument("--backend", choices=("sdl", "mouse"), help="источник данных о движении")
-    parser.add_argument("--size", help="размер холста, например 1600x900")
+    files = parser.add_mutually_exclusive_group()
+    files.add_argument("--open", help="открыть сохранённый проект .aept")
+    files.add_argument("--size", help="размер холста, например 1600x900")
     parser.add_argument("--debug", action="store_true", help="сразу показать отладочный слой")
     parser.add_argument("--sensitivity", type=float, help="пикселей холста на радиан поворота")
     parser.add_argument("--grip", type=int, choices=(0, 90, 180, 270),
@@ -21,7 +24,7 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        import pygame  # noqa: F401
+        import pygame
     except ImportError:
         print("Не установлен pygame. Выполните: pip install -r requirements.txt")
         return 1
@@ -34,16 +37,28 @@ def main() -> int:
         try:
             w, h = args.size.lower().split("x")
             cfg.canvas.width, cfg.canvas.height = int(w), int(h)
+            if not (640 <= cfg.canvas.width <= 4096 and 480 <= cfg.canvas.height <= 4096):
+                parser.error("Допустимый размер от 640x480 до 4096x4096")
         except ValueError:
             print("Размер задаётся как ШИРИНАxВЫСОТА, например 1600x900")
             return 1
-    if args.sensitivity:
+    if args.sensitivity is not None:
+        if not math.isfinite(args.sensitivity) or args.sensitivity <= 0:
+            parser.error("Чувствительность должна быть положительным числом")
         cfg.orientation.px_per_rad = args.sensitivity
     if args.grip is not None:
         cfg.orientation.grip_rotation = float(args.grip)
     cfg.debug_overlay = args.debug
 
-    AeroPaint(cfg, backend_name=args.backend).run()
+    project = None
+    if args.open:
+        import zlib
+        from aeropaint.canvas import Canvas
+        try:
+            project = Canvas.load_project(args.open)
+        except (OSError, ValueError, KeyError, TypeError, zlib.error):
+            parser.error("Не удалось открыть проект. Проверьте путь и формат .aept.")
+    AeroPaint(cfg, backend_name=args.backend, project=project).run()
     return 0
 
 

@@ -419,6 +419,43 @@ def test_canvas_io():
               np.allclose(loaded.pixels, canvas.pixels, atol=1.0 / 255.0))
 
 
+def test_boundaries():
+    detector = ShakeDetector()
+    check("первый пик на пороге", detector.update(6, 0.1) == 1)
+    check("без затухания второй пик пропущен", detector.update(-7, 0.1) == 0)
+    detector.update(0, 0.1)
+    check("после затухания второй пик принят", detector.update(-7, 0.1) == 1)
+    can = SprayCan(mix=0.75)
+    check("при 75 % подача ровная", can.quality().is_clean)
+    canvas = Canvas(CanvasConfig(64, 64))
+    gun = SprayGun(seed=1)
+    count = gun.paint(canvas.pixels, (10, 10), (200010, 10),
+                      10, 0, (1, 0, 0), 1, can.quality(), 0.01)
+    check("максимум 257 отпечатков", count == 257)
+
+
+def test_autosave():
+    with tempfile.TemporaryDirectory() as folder:
+        canvas = Canvas(CanvasConfig(20, 20))
+        manual = os.path.join(folder, "manual.aept")
+        canvas.save_project(manual)
+        check("сразу автокопии нет", canvas.maybe_autosave(folder) is None)
+        canvas.pixels[0, 0] = (1, 0, 0)
+        canvas._last_autosave -= 121
+        path = canvas.maybe_autosave(folder)
+        check("автокопия сохранила красную точку",
+              np.array_equal(Canvas.load_project(path).pixels[0, 0], [1, 0, 0]))
+        check("ручной файл не изменился", Canvas.load_project(manual).pixels[0, 0, 1] > 0.9)
+        with open(path, "wb") as file:
+            file.write(b"AEPT")
+        try:
+            Canvas.load_project(path)
+        except ValueError:
+            check("обрыв заголовка распознан", True)
+        else:
+            check("обрыв заголовка распознан", False)
+
+
 def main():
     test_shake_detector()
     test_mix_level()
@@ -431,6 +468,8 @@ def main():
     test_distance()
     test_spray_rendering()
     test_canvas_io()
+    test_boundaries()
+    test_autosave()
 
     print("\n" + "=" * 56)
     if FAILED:

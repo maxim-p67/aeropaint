@@ -3,22 +3,21 @@
 Если звуковое устройство недоступно, модуль молча отключается.
 """
 
-from __future__ import annotations
-
 import numpy as np
 
 SAMPLE_RATE = 44100
 
 
-def _to_sound(samples: np.ndarray):
+def _to_sound(samples):
     import pygame
 
     data = np.clip(samples, -1.0, 1.0)
-    stereo = np.ascontiguousarray(np.stack([data, data], axis=1) * 32767.0).astype(np.int16)
+    channels = np.stack([data, data], axis=1)
+    stereo = (channels * 32767.0).astype(np.int16)
     return pygame.sndarray.make_sound(stereo)
 
 
-def _hiss(seconds: float = 1.0) -> np.ndarray:
+def _hiss(seconds=1.0):
     """Шипение: белый шум, пропущенный через фильтр нижних частот."""
     noise = np.random.default_rng(4).normal(0.0, 0.35, int(SAMPLE_RATE * seconds)).astype(np.float32)
     out = np.empty_like(noise)
@@ -33,22 +32,24 @@ def _hiss(seconds: float = 1.0) -> np.ndarray:
     return out * 2.2
 
 
-def _rattle() -> np.ndarray:
+def _rattle():
     """Стук шарика: короткий затухающий всплеск."""
     n = int(SAMPLE_RATE * 0.055)
     t = np.arange(n, dtype=np.float32) / SAMPLE_RATE
     click = np.random.default_rng(11).normal(0.0, 1.0, n).astype(np.float32) * 0.5
-    return (np.sin(2.0 * np.pi * 220.0 * t) * 0.5 + click) * np.exp(-t * 90.0) * 0.7
+    tone = np.sin(2.0 * np.pi * 220.0 * t) * 0.5
+    fade = np.exp(-t * 90.0)
+    return (tone + click) * fade * 0.7
 
 
 class CanAudio:
-    def __init__(self) -> None:
+    def __init__(self):
         self.enabled = False
         self._channel = None
         self._hiss = None
         self._rattle = None
 
-    def start(self) -> bool:
+    def start(self):
         try:
             import pygame
 
@@ -61,7 +62,7 @@ class CanAudio:
             self.enabled = False
         return self.enabled
 
-    def spray(self, intensity: float) -> None:
+    def spray(self, intensity):
         """Шипение, громкость зависит от нажатия курка."""
         if not self.enabled:
             return
@@ -75,14 +76,14 @@ class CanAudio:
         except Exception:
             self.enabled = False
 
-    def rattle(self) -> None:
+    def rattle(self):
         if self.enabled:
             try:
                 self._rattle.play()
             except Exception:
                 self.enabled = False
 
-    def stop(self) -> None:
+    def stop(self):
         if self.enabled:
             try:
                 import pygame

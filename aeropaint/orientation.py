@@ -4,20 +4,17 @@
 к направлению силы тяжести (акселерометр), когда геймпад неподвижен.
 """
 
-from __future__ import annotations
-
 import math
-from dataclasses import dataclass
 
 from .config import OrientationConfig
 
 
-def _wrap(angle: float) -> float:
+def _wrap(angle):
     """Привести угол к диапазону от -pi до pi."""
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
 
-def rotate_grip(vec, degrees: float):
+def rotate_grip(vec, degrees):
     """Повернуть показания датчика вокруг продольной оси (поворот хвата)."""
     a = math.radians(degrees % 360.0)
     c, s = math.cos(a), math.sin(a)
@@ -25,11 +22,11 @@ def rotate_grip(vec, degrees: float):
     return (x * c + y * s, -x * s + y * c, z)
 
 
-@dataclass
 class Pose:
-    yaw: float = 0.0    # поворот вокруг вертикали - сдвиг по горизонтали
-    pitch: float = 0.0  # наклон вверх-вниз - сдвиг по вертикали
-    roll: float = 0.0
+    def __init__(self, yaw=0.0, pitch=0.0, roll=0.0):
+        self.yaw = yaw      # поворот влево и вправо
+        self.pitch = pitch  # наклон вверх и вниз
+        self.roll = roll    # крен
 
 
 class CalibrationError(Exception):
@@ -37,45 +34,56 @@ class CalibrationError(Exception):
 
 
 class OrientationFilter:
-    def __init__(self, cfg: OrientationConfig | None = None) -> None:
+    def __init__(self, cfg=None):
         self.cfg = cfg or OrientationConfig()
         self.pose = Pose()
         self.zero = Pose()          # положение, считающееся центром холста
         self.bias = [0.0, 0.0, 0.0]  # собственный дрейф гироскопа
         self.rate = 0.0             # текущая угловая скорость, рад/с (0 - неподвижен)
-        self._samples: list | None = None  # не None - идёт калибровка
+        self._samples = None  # не None - идёт калибровка
 
     # -- калибровка -----------------------------------------------------------
 
-    def begin_calibration(self) -> None:
+    def begin_calibration(self):
         self._samples = []
 
     @property
-    def calibrating(self) -> bool:
+    def calibrating(self):
         return self._samples is not None
 
     @property
-    def calibration_progress(self) -> float:
+    def calibration_progress(self):
         if not self.calibrating:
             return 1.0
         return min(1.0, len(self._samples) / self.cfg.calibration_samples)
 
-    def _finish_calibration(self) -> None:
-        samples, self._samples = self._samples, None
-        mean = [sum(s[i] for s in samples) / len(samples) for i in range(3)]
-        spread = max(abs(s[i] - mean[i]) for s in samples for i in range(3))
+    def _finish_calibration(self):
+        samples = self._samples
+        self._samples = None
+        mean = [0.0, 0.0, 0.0]
+        for axis in range(3):
+            total = 0.0
+            for sample in samples:
+                total += sample[axis]
+            mean[axis] = total / len(samples)
+
+        spread = 0.0
+        for sample in samples:
+            for axis in range(3):
+                error = abs(sample[axis] - mean[axis])
+                spread = max(spread, error)
         if spread > self.cfg.calibration_tolerance:
             raise CalibrationError("геймпад двигали, повторите на неподвижном устройстве")
         self.bias = mean
         self.recenter()
 
-    def recenter(self) -> None:
+    def recenter(self):
         """Текущее направление становится центром холста."""
         self.zero = Pose(self.pose.yaw, self.pose.pitch, self.pose.roll)
 
     # -- основной шаг ---------------------------------------------------------
 
-    def update(self, gyro, accel, dt: float) -> Pose:
+    def update(self, gyro, accel, dt):
         cfg, pose = self.cfg, self.pose
         if self.calibrating:
             self._samples.append(tuple(gyro))
@@ -83,8 +91,13 @@ class OrientationFilter:
                 self._finish_calibration()
             return pose
 
-        gx, gy, gz = (0.0 if abs(g - b) < cfg.gyro_deadzone else g - b
-                      for g, b in zip(gyro, self.bias))
+        speeds = []
+        for axis in range(3):
+            speed = gyro[axis] - self.bias[axis]
+            if abs(speed) < cfg.gyro_deadzone:
+                speed = 0.0
+            speeds.append(speed)
+        gx, gy, gz = speeds
         pose.pitch = _wrap(pose.pitch + gx * dt)
         pose.yaw = _wrap(pose.yaw + gy * dt)
         pose.roll = _wrap(pose.roll + gz * dt)
@@ -105,34 +118,41 @@ class OrientationFilter:
 
     # -- перевод в координаты холста -----------------------------------------
 
-    def clamp_to_canvas(self, width: int, height: int) -> bool:
+    def clamp_to_canvas(self, width, height):
         """Не давать углу уйти дальше края холста. True, если упёрлись в край."""
         k = self.cfg.px_per_rad
-        at_edge = False
-        for axis, half in (("yaw", width * 0.5), ("pitch", height * 0.5)):
-            limit = half / k
-            delta = _wrap(getattr(self.pose, axis) - getattr(self.zero, axis))
-            clamped = max(-limit, min(limit, delta))
-            if clamped != delta:
-                setattr(self.pose, axis, _wrap(getattr(self.zero, axis) + clamped))
-            at_edge = at_edge or abs(clamped) >= limit - 1e-9
-        return at_edge
+        self.pose.yaw, edge_x = self.limit_angle(self.pose.yaw, self.zero.yaw, width / 2 / k)
+        self.pose.pitch, edge_y = self.limit_angle(self.pose.pitch, self.zero.pitch, height / 2 / k)
+        return edge_x or edge_y
 
-    def auto_center(self, dt: float, strength: float = 1.0) -> None:
+    def limit_angle(self, angle, center, limit):
+        delta = _wrap(angle - center)
+        if delta > limit:
+            return _wrap(center + limit), True
+        if delta < -limit:
+            return _wrap(center - limit), True
+        return angle, abs(delta) >= limit - 1e-9
+
+    def auto_center(self, dt, strength=1.0):
         """Плавно подтянуть точку к центру (strength 0..1 - сила возврата)."""
         tau = self.cfg.auto_center_tau
         if tau <= 0.0 or strength <= 0.0:
             return
         follow = 1.0 - math.exp(-dt / tau)
         floor = self.cfg.auto_center_min_rate * dt
-        for axis in ("yaw", "pitch"):
-            zero = getattr(self.zero, axis)
-            delta = _wrap(getattr(self.pose, axis) - zero)
-            step = max(abs(delta) * follow, floor) * strength
-            new = zero if abs(delta) <= step else getattr(self.pose, axis) - math.copysign(step, delta)
-            setattr(self.pose, axis, _wrap(new))
+        self.pose.yaw = self.move_towards(self.pose.yaw, self.zero.yaw, follow, floor, strength)
+        self.pose.pitch = self.move_towards(self.pose.pitch, self.zero.pitch, follow, floor, strength)
 
-    def canvas_point(self, width: int, height: int) -> tuple:
+    def move_towards(self, angle, center, follow, floor, strength):
+        delta = _wrap(angle - center)
+        step = max(abs(delta) * follow, floor) * strength
+        if abs(delta) <= step:
+            return _wrap(center)
+        if delta > 0:
+            return _wrap(angle - step)
+        return _wrap(angle + step)
+
+    def canvas_point(self, width, height):
         k = self.cfg.px_per_rad
         dx = _wrap(self.pose.yaw - self.zero.yaw) * k
         dy = _wrap(self.pose.pitch - self.zero.pitch) * k
@@ -142,14 +162,14 @@ class OrientationFilter:
 class DistanceEstimator:
     """Условное удаление баллончика от холста (для художественного эффекта)."""
 
-    def __init__(self, gain: float = 0.020, hold_time: float = 2.0) -> None:
+    def __init__(self, gain=0.020, hold_time=2.0):
         self.gain = gain
         self.hold_time = hold_time
         self.value = 0.0
         self.velocity = 0.0
         self._still_for = 0.0
 
-    def update(self, axis_accel: float, dt: float) -> float:
+    def update(self, axis_accel, dt):
         self._still_for = self._still_for + dt if abs(axis_accel) < 0.9 else 0.0
         self.velocity = self.velocity * 0.90 + axis_accel * dt
         self.value += self.velocity * self.gain
@@ -159,5 +179,5 @@ class DistanceEstimator:
         self.value = max(-0.85, min(1.6, self.value))
         return self.value
 
-    def reset(self) -> None:
+    def reset(self):
         self.value = self.velocity = self._still_for = 0.0

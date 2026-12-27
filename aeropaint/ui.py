@@ -1,7 +1,5 @@
 """Экранные элементы: баллончик, палитра, прицел, строка состояния, отладка."""
 
-from __future__ import annotations
-
 import colorsys
 import math
 
@@ -16,7 +14,7 @@ ACCENT, ALARM, GOOD = (235, 196, 60), (232, 84, 72), (96, 196, 124)
 GREY, DIM = (168, 168, 176), (150, 150, 158)
 
 
-def load_font(size: int, bold: bool = False):
+def load_font(size, bold=False):
     for name in FONT_CANDIDATES:
         path = pygame.font.match_font(name, bold=bold)
         if path:
@@ -25,16 +23,20 @@ def load_font(size: int, bold: bool = False):
 
 
 class Fonts:
-    def __init__(self) -> None:
+    def __init__(self):
         self.small, self.body = load_font(15), load_font(18)
         self.bold, self.big = load_font(18, bold=True), load_font(34, bold=True)
 
 
-def to255(color) -> tuple:
-    return tuple(int(max(0.0, min(1.0, c)) * 255) for c in color)
+def to255(color):
+    channels = []
+    for value in color:
+        value = max(0.0, min(1.0, value))
+        channels.append(int(value * 255))
+    return tuple(channels)
 
 
-def panel(surface, rect, alpha=200, colour=PANEL) -> None:
+def panel(surface, rect, alpha=200, colour=PANEL):
     """Полупрозрачная тёмная подложка."""
     layer = pygame.Surface((rect[2], rect[3]), pygame.SRCALPHA)
     layer.fill((*colour, alpha))
@@ -42,24 +44,24 @@ def panel(surface, rect, alpha=200, colour=PANEL) -> None:
 
 
 class Hud:
-    def __init__(self, fonts: Fonts) -> None:
+    def __init__(self, fonts):
         self.f = fonts
         self._pulse = 0.0
         self._shake_flash = 0.0
 
-    def notify_shake(self) -> None:
+    def notify_shake(self):
         self._shake_flash = 1.0
 
-    def update(self, dt: float) -> None:
+    def update(self, dt):
         self._pulse += dt
         self._shake_flash = max(0.0, self._shake_flash - dt * 4.0)
 
-    def _text(self, surface, font, text, colour, cx, y) -> None:
+    def _text(self, surface, font, text, colour, cx, y):
         """Текст, выровненный по центру относительно cx."""
         img = font.render(text, True, colour)
         surface.blit(img, (cx - img.get_width() // 2, y))
 
-    def draw_can(self, surface, x, y, can, color) -> None:
+    def draw_can(self, surface, x, y, can, color):
         """Баллончик с уровнем перемешивания и шариком внутри."""
         w, h = 58, 150
         x += int(self._shake_flash * 4.0 * math.sin(self._pulse * 60.0))  # дрожит при взмахе
@@ -86,19 +88,22 @@ class Hud:
         if can.needs_shaking:
             self._text(surface, self.f.small, f"взмахов: {can.strokes_to_good}", ALARM, cx, y - 32)
 
-    def draw_shake_prompt(self, surface, can) -> None:
+    def draw_shake_prompt(self, surface, can, mouse=False):
         if not can.needs_shaking:
             return
+        hint = "Сделайте несколько взмахов контроллером"
+        if mouse:
+            hint = "Быстро двигайте мышью влево и вправо"
         alpha = int(130 + 90 * (0.5 + 0.5 * math.sin(self._pulse * 4.0)))
         cx = surface.get_width() // 2
         for font, text, colour, y in (
                 (self.f.big, "ВСТРЯХНИТЕ БАЛЛОНЧИК", ALARM, 44),
-                (self.f.body, "резкие движения вперёд-назад поднимают пигмент со дна", (150, 120, 118), 86)):
+                (self.f.body, hint, (150, 120, 118), 86)):
             img = font.render(text, True, colour)
             img.set_alpha(alpha)
             surface.blit(img, (cx - img.get_width() // 2, y))
 
-    def draw_crosshair(self, surface, point, radius, color, spraying, at_limit=False) -> None:
+    def draw_crosshair(self, surface, point, radius, color, spraying, at_limit=False):
         x, y = int(point[0]), int(point[1])
         r = max(3, int(radius))
         if at_limit:  # упёрлись в край: краска не идёт
@@ -110,16 +115,26 @@ class Hud:
         if spraying:
             pygame.draw.circle(surface, ACCENT, (x, y), r + 4, 1)
 
-    def draw_status(self, surface, lines) -> None:
+    def draw_status(self, surface, lines):
         h = surface.get_height()
-        panel(surface, (0, h - 30, surface.get_width(), 30), 205)
+        width = surface.get_width()
+        images = []
         x = 14
+        y = 0
         for text, colour in lines:
             img = self.f.small.render(text, True, colour)
-            surface.blit(img, (x, h - 22))
+            if x > 14 and x + img.get_width() > width:
+                x = 14
+                y += 22
+            images.append((img, x, y))
             x += img.get_width() + 22
 
-    def draw_palette(self, surface, palette, index, hsv) -> None:
+        top = h - y - 30
+        panel(surface, (0, top, width, h - top), 205)
+        for img, x, y in images:
+            surface.blit(img, (x, top + y + 8))
+
+    def draw_palette(self, surface, palette, index, hsv):
         w, h = surface.get_size()
         box_w, box_h = 520, 240
         x, y = w // 2 - box_w // 2, h // 2 - box_h // 2
@@ -144,10 +159,10 @@ class Hud:
             pygame.draw.rect(surface, current, pygame.Rect(bar.x, bar.y, int(bar.width * value), bar.height),
                              border_radius=6)
 
-        hint = "левый мини-джойстик - тон и насыщенность, LB/RB - ячейка, A - закрыть"
+        hint = "1–8 или LB/RB — цвет, P или A — закрыть"
         surface.blit(self.f.small.render(hint, True, DIM), (x + 20, y + box_h - 26))
 
-    def draw_debug(self, surface, rows) -> None:
+    def draw_debug(self, surface, rows):
         width, height = 330, 26 + 20 * len(rows)
         x, y = surface.get_width() - width - 16, 16
         panel(surface, (x, y, width, height), 214)
